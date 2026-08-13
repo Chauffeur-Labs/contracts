@@ -124,3 +124,101 @@ impl ChauffeurVerify {
             .unwrap_or(0)
     }
 }
+
+// ── Tests ──────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn setup() -> (Env, ChauffeurVerifyClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let sbt_contract = Address::generate(&env);
+        let contract_id = env.register(ChauffeurVerify, ());
+        let client = ChauffeurVerifyClient::new(&env, &contract_id);
+
+        client.initialize(&sbt_contract);
+
+        (env, client, sbt_contract)
+    }
+
+    #[test]
+    fn test_initialize() {
+        let (_env, client, _sbt) = setup();
+        assert_eq!(client.get_log_count(), 0);
+    }
+
+    #[test]
+    fn test_log_verification() {
+        let (_env, client, _sbt) = setup();
+        let verifier = Address::generate(&client.env);
+
+        let log_id = client.log_verification(&verifier, &1, &VerificationResult::Valid);
+        assert_eq!(log_id, 1);
+        assert_eq!(client.get_log_count(), 1);
+
+        let log = client.get_verification_log(&log_id);
+        assert_eq!(log.credential_id, 1);
+        assert_eq!(log.verifier, verifier);
+        assert!(matches!(log.result, VerificationResult::Valid));
+    }
+
+    #[test]
+    fn test_multiple_verifications() {
+        let (_env, client, _sbt) = setup();
+        let verifier1 = Address::generate(&client.env);
+        let verifier2 = Address::generate(&client.env);
+
+        client.log_verification(&verifier1, &1, &VerificationResult::Valid);
+        client.log_verification(&verifier1, &2, &VerificationResult::Expired);
+        client.log_verification(&verifier2, &1, &VerificationResult::Valid);
+
+        assert_eq!(client.get_log_count(), 3);
+
+        let logs_v1 = client.get_verifier_logs(&verifier1);
+        assert_eq!(logs_v1.len(), 2);
+
+        let logs_v2 = client.get_verifier_logs(&verifier2);
+        assert_eq!(logs_v2.len(), 1);
+    }
+
+    #[test]
+    fn test_verification_results() {
+        let (_env, client, _sbt) = setup();
+        let verifier = Address::generate(&client.env);
+
+        let id1 = client.log_verification(&verifier, &1, &VerificationResult::Valid);
+        let id2 = client.log_verification(&verifier, &2, &VerificationResult::Revoked);
+        let id3 = client.log_verification(&verifier, &3, &VerificationResult::Suspended);
+        let id4 = client.log_verification(&verifier, &4, &VerificationResult::NotFound);
+
+        assert!(matches!(
+            client.get_verification_log(&id1).result,
+            VerificationResult::Valid
+        ));
+        assert!(matches!(
+            client.get_verification_log(&id2).result,
+            VerificationResult::Revoked
+        ));
+        assert!(matches!(
+            client.get_verification_log(&id3).result,
+            VerificationResult::Suspended
+        ));
+        assert!(matches!(
+            client.get_verification_log(&id4).result,
+            VerificationResult::NotFound
+        ));
+    }
+
+    #[test]
+    fn test_empty_verifier_logs() {
+        let (_env, client, _sbt) = setup();
+        let unknown_verifier = Address::generate(&client.env);
+
+        let logs = client.get_verifier_logs(&unknown_verifier);
+        assert_eq!(logs.len(), 0);
+    }
+}
