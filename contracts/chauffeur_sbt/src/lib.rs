@@ -138,6 +138,142 @@ impl ChauffeurSbt {
         env.storage().persistent().set(&ISSUERS, &issuers);
     }
 
+    // ── Credential Issuance ────────────────────────────
+
+    /// Mint a new Soulbound Token credential to a driver's address.
+    pub fn mint_credential(
+        env: Env,
+        issuer: Address,
+        holder: Address,
+        credential_type: CredentialType,
+        expires_at: u64,
+        metadata_hash: BytesN<32>,
+    ) -> u64 {
+        issuer.require_auth();
+
+        // Verify issuer is active
+        Self::require_active_issuer(&env, &issuer);
+
+        // Increment credential count
+        let mut count: u64 = env
+            .storage()
+            .instance()
+            .get(&CREDENTIAL_COUNT)
+            .unwrap_or(0);
+        count += 1;
+        env.storage().instance().set(&CREDENTIAL_COUNT, &count);
+
+        let credential = Credential {
+            id: count,
+            holder: holder.clone(),
+            credential_type,
+            status: CredentialStatus::Active,
+            issued_by: issuer,
+            issued_at: env.ledger().timestamp(),
+            expires_at,
+            revoked_at: 0,
+            revocation_reason: Bytes::new(&env),
+            metadata_hash,
+        };
+
+        // Store credential by ID
+        let key = Self::credential_key(&env, count);
+        env.storage().persistent().set(&key, &credential);
+
+        // Index: holder -> list of credential IDs
+        let holder_key = Self::holder_credentials_key(&env, &holder);
+        let mut cred_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&holder_key)
+            .unwrap_or(vec![&env]);
+        cred_ids.push_back(count);
+        env.storage().persistent().set(&holder_key, &cred_ids);
+
+        // Extend TTLs
+        env.storage().persistent().extend_ttl(&key, 100_000, 500_000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&holder_key, 100_000, 500_000);
+
+        count
+    }
+
+    /// Revoke a credential. Only the original issuer or admin can revoke.
+    pub fn revoke_credential(
+        env: Env,
+        revoker: Address,
+        credential_id: u64,
+        reason: Bytes,
+    ) {
+        revoker.require_auth();
+
+        let key = Self::credential_key(&env, credential_id);
+        let mut credential: Credential = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Credential not found");
+
+        // Only issuer or admin can revoke
+        let admin: Address = env.storage().instance().get(&ADMIN).unwrap();
+        assert!(
+            revoker == credential.issued_by || revoker == admin,
+            "Not authorized to revoke"
+        );
+
+        credential.status = CredentialStatus::Revoked;
+        credential.revoked_at = env.ledger().timestamp();
+        credential.revocation_reason = reason;
+
+        env.storage().persistent().set(&key, &credential);
+    }
+
+    /// Suspend a credential temporarily. Only admin can suspend.
+    pub fn suspend_credential(
+        env: Env,
+        admin: Address,
+        credential_id: u64,
+    ) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+
+        let key = Self::credential_key(&env, credential_id);
+        let mut credential: Credential = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Credential not found");
+
+        credential.status = CredentialStatus::Suspended;
+        env.storage().persistent().set(&key, &credential);
+    }
+
+    /// Re-activate a suspended credential. Only admin can unsuspend.
+    pub fn unsuspend_credential(
+        env: Env,
+        admin: Address,
+        credential_id: u64,
+    ) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+
+        let key = Self::credential_key(&env, credential_id);
+        let mut credential: Credential = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Credential not found");
+
+        assert!(
+            matches!(credential.status, CredentialStatus::Suspended),
+            "Credential is not suspended"
+        );
+
+        credential.status = CredentialStatus::Active;
+        env.storage().persistent().set(&key, &credential);
+    }
+
     // ── Internal Helpers ───────────────────────────────
 
     fn require_admin(env: &Env, addr: &Address) {
