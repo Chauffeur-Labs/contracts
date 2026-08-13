@@ -342,6 +342,100 @@ impl ChauffeurSbt {
         count
     }
 
+    // ── Read Functions ─────────────────────────────────
+
+    /// Get a credential by ID.
+    pub fn get_credential(env: Env, credential_id: u64) -> Credential {
+        let key = Self::credential_key(&env, credential_id);
+        env.storage()
+            .persistent()
+            .get(&key)
+            .expect("Credential not found")
+    }
+
+    /// Check if a credential is currently valid (active and not expired).
+    pub fn is_credential_valid(env: Env, credential_id: u64) -> bool {
+        let key = Self::credential_key(&env, credential_id);
+        let credential: Credential = match env.storage().persistent().get(&key) {
+            Some(c) => c,
+            None => return false,
+        };
+
+        match credential.status {
+            CredentialStatus::Active => {
+                if credential.expires_at == 0 {
+                    return true; // No expiry
+                }
+                env.ledger().timestamp() <= credential.expires_at
+            }
+            _ => false,
+        }
+    }
+
+    /// Get all credential IDs for a holder.
+    pub fn get_holder_credentials(env: Env, holder: Address) -> Vec<u64> {
+        let key = Self::holder_credentials_key(&env, &holder);
+        env.storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or(vec![&env])
+    }
+
+    /// Get a trip record by ID.
+    pub fn get_trip(env: Env, trip_id: u64) -> TripRecord {
+        let key = Self::trip_key(&env, trip_id);
+        env.storage()
+            .persistent()
+            .get(&key)
+            .expect("Trip not found")
+    }
+
+    /// Get all trip IDs for a driver.
+    pub fn get_driver_trips(env: Env, driver: Address) -> Vec<u64> {
+        let key = Self::driver_trips_key(&env, &driver);
+        env.storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or(vec![&env])
+    }
+
+    /// Get the total number of credentials issued.
+    pub fn get_credential_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&CREDENTIAL_COUNT)
+            .unwrap_or(0)
+    }
+
+    /// Get the total number of trips recorded.
+    pub fn get_trip_count(env: Env) -> u64 {
+        env.storage().instance().get(&TRIP_COUNT).unwrap_or(0)
+    }
+
+    /// Get issuer info.
+    pub fn get_issuer(env: Env, issuer: Address) -> IssuerInfo {
+        let issuers: Map<Address, IssuerInfo> = env
+            .storage()
+            .persistent()
+            .get(&ISSUERS)
+            .expect("No issuers registered");
+
+        issuers.get(issuer).expect("Issuer not found")
+    }
+
+    /// Check if an address is an active issuer.
+    pub fn is_active_issuer(env: Env, issuer: Address) -> bool {
+        let issuers: Map<Address, IssuerInfo> = match env.storage().persistent().get(&ISSUERS) {
+            Some(m) => m,
+            None => return false,
+        };
+
+        match issuers.get(issuer) {
+            Some(info) => info.is_active,
+            None => false,
+        }
+    }
+
     // ── Internal Helpers ───────────────────────────────
 
     fn require_admin(env: &Env, addr: &Address) {
