@@ -470,3 +470,220 @@ impl ChauffeurSbt {
         (symbol_short!("D_TRIP"), driver.clone())
     }
 }
+
+// ── Tests ──────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn setup() -> (Env, ChauffeurSbtClient<'static>, Address, Address, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let issuer = Address::generate(&env);
+        let driver = Address::generate(&env);
+
+        let contract_id = env.register(ChauffeurSbt, ());
+        let client = ChauffeurSbtClient::new(&env, &contract_id);
+
+        client.initialize(&admin);
+
+        // Register issuer
+        client.register_issuer(
+            &admin,
+            &issuer,
+            &Bytes::from_slice(&env, b"background_check"),
+        );
+
+        (env, client, admin, issuer, driver)
+    }
+
+    #[test]
+    fn test_initialize() {
+        let (_env, client, _admin, _, _) = setup();
+        assert_eq!(client.get_credential_count(), 0);
+        assert_eq!(client.get_trip_count(), 0);
+    }
+
+    #[test]
+    fn test_register_issuer() {
+        let (_, client, _, issuer, _) = setup();
+        assert!(client.is_active_issuer(&issuer));
+    }
+
+    #[test]
+    fn test_mint_credential() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassB,
+            &0, // no expiry
+            &metadata_hash,
+        );
+
+        assert_eq!(cred_id, 1);
+        assert_eq!(client.get_credential_count(), 1);
+
+        let cred = client.get_credential(&cred_id);
+        assert_eq!(cred.id, 1);
+        assert_eq!(cred.holder, driver);
+        assert!(matches!(cred.status, CredentialStatus::Active));
+    }
+
+    #[test]
+    fn test_revoke_credential() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ValetAttendant,
+            &0,
+            &metadata_hash,
+        );
+
+        let reason = Bytes::from_slice(&env, b"License expired");
+        client.revoke_credential(&issuer, &cred_id, &reason);
+
+        let cred = client.get_credential(&cred_id);
+        assert!(matches!(cred.status, CredentialStatus::Revoked));
+    }
+
+    #[test]
+    fn test_is_credential_valid() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassA,
+            &0,
+            &metadata_hash,
+        );
+
+        assert!(client.is_credential_valid(&cred_id));
+    }
+
+    #[test]
+    fn test_suspend_and_unsuspend() {
+        let (env, client, admin, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::FleetOperator,
+            &0,
+            &metadata_hash,
+        );
+
+        client.suspend_credential(&admin, &cred_id);
+        assert!(!client.is_credential_valid(&cred_id));
+
+        client.unsuspend_credential(&admin, &cred_id);
+        assert!(client.is_credential_valid(&cred_id));
+    }
+
+    #[test]
+    fn test_record_trip() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassB,
+            &0,
+            &metadata_hash,
+        );
+
+        let origin = Bytes::from_slice(&env, b"Hotel Ritz");
+        let destination = Bytes::from_slice(&env, b"Airport JFK");
+        let hash = BytesN::from_array(&env, &[1u8; 32]);
+
+        let trip_id = client.record_trip(
+            &driver,
+            &driver,
+            &cred_id,
+            &origin,
+            &destination,
+            &25,
+            &150_00,
+            &symbol_short!("USD"),
+            &hash,
+        );
+
+        assert_eq!(trip_id, 1);
+        assert_eq!(client.get_trip_count(), 1);
+
+        let trip = client.get_trip(&trip_id);
+        assert_eq!(trip.id, 1);
+        assert_eq!(trip.driver, driver);
+        assert_eq!(trip.distance_km, 25);
+    }
+
+    #[test]
+    fn test_get_holder_credentials() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+
+        client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassA,
+            &0,
+            &metadata_hash,
+        );
+        client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ValetAttendant,
+            &0,
+            &metadata_hash,
+        );
+
+        let creds = client.get_holder_credentials(&driver);
+        assert_eq!(creds.len(), 2);
+    }
+
+    #[test]
+    fn test_deactivate_issuer() {
+        let (_, client, admin, issuer, _) = setup();
+
+        client.deactivate_issuer(&admin, &issuer);
+        assert!(!client.is_active_issuer(&issuer));
+    }
+
+    #[test]
+    fn test_get_driver_trips() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassB,
+            &0,
+            &metadata_hash,
+        );
+
+        let origin = Bytes::from_slice(&env, b"A");
+        let dest = Bytes::from_slice(&env, b"B");
+        let hash = BytesN::from_array(&env, &[1u8; 32]);
+
+        client.record_trip(&driver, &driver, &cred_id, &origin, &dest, &10, &50_00, &symbol_short!("USD"), &hash);
+        client.record_trip(&driver, &driver, &cred_id, &dest, &origin, &10, &50_00, &symbol_short!("USD"), &hash);
+
+        let trips = client.get_driver_trips(&driver);
+        assert_eq!(trips.len(), 2);
+    }
+}
