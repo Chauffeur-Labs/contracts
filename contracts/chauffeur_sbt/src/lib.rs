@@ -21,6 +21,8 @@ const EVT_UNSUSPEND: Symbol = symbol_short!("EVT_UNSUS");
 const EVT_TRIP: Symbol = symbol_short!("EVT_TRIP");
 const EVT_ISSUER: Symbol = symbol_short!("EVT_ISSR");
 const EVT_DEACT: Symbol = symbol_short!("EVT_DEACT");
+const EVT_ADMIN: Symbol = symbol_short!("EVT_ADMIN");
+const EVT_RENEW: Symbol = symbol_short!("EVT_RENEW");
 
 // ── Data Types ─────────────────────────────────────────
 
@@ -95,6 +97,15 @@ impl ChauffeurSbt {
         env.storage().instance().set(&ADMIN, &admin);
         env.storage().instance().set(&CREDENTIAL_COUNT, &0u64);
         env.storage().instance().set(&TRIP_COUNT, &0u64);
+    }
+
+    /// Transfer admin role to a new address.
+    pub fn transfer_admin(env: Env, current_admin: Address, new_admin: Address) {
+        current_admin.require_auth();
+        Self::require_admin(&env, &current_admin);
+
+        env.storage().instance().set(&ADMIN, &new_admin);
+        env.events().publish((EVT_ADMIN,), current_admin);
     }
 
     // ── Issuer Management ──────────────────────────────
@@ -294,6 +305,40 @@ impl ChauffeurSbt {
         env.storage().persistent().set(&key, &credential);
 
         env.events().publish((EVT_UNSUSPEND, credential_id), admin);
+    }
+
+    /// Renew a credential by extending its expiry.
+    pub fn renew_credential(
+        env: Env,
+        issuer: Address,
+        credential_id: u64,
+        new_expires_at: u64,
+    ) {
+        issuer.require_auth();
+        Self::require_active_issuer(&env, &issuer);
+
+        let key = Self::credential_key(&env, credential_id);
+        let mut credential: Credential = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("Credential not found");
+
+        // Only the original issuer can renew
+        assert!(
+            issuer == credential.issued_by,
+            "Only original issuer can renew"
+        );
+
+        credential.expires_at = new_expires_at;
+        // If it was expired, reactivate it
+        if matches!(credential.status, CredentialStatus::Expired) {
+            credential.status = CredentialStatus::Active;
+        }
+
+        env.storage().persistent().set(&key, &credential);
+
+        env.events().publish((EVT_RENEW, credential_id), issuer);
     }
 
     // ── Trip Recording ─────────────────────────────────
@@ -709,5 +754,44 @@ mod tests {
 
         let trips = client.get_driver_trips(&driver);
         assert_eq!(trips.len(), 2);
+    }
+
+    #[test]
+    fn test_transfer_admin() {
+        let (_, client, admin, _, _) = setup();
+        let new_admin = Address::generate(&client.env);
+
+        client.transfer_admin(&admin, &new_admin);
+
+        // Old admin should no longer be able to manage issuers
+        // New admin should work — try registering an issuer
+        let issuer2 = Address::generate(&client.env);
+        client.register_issuer(
+            &new_admin,
+            &issuer2,
+            &Bytes::from_slice(&client.env, b"fleet"),
+        );
+        assert!(client.is_active_issuer(&issuer2));
+    }
+
+    #[test]
+    fn test_renew_credential() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ChauffeurClassB,
+            &1000, // expires at timestamp 1000
+            &metadata_hash,
+        );
+
+        // Renew with a new expiry
+        client.renew_credential(&issuer, &cred_id, &5000);
+
+        let cred = client.get_credential(&cred_id);
+        assert_eq!(cred.expires_at, 5000);
+        assert!(matches!(cred.status, CredentialStatus::Active));
     }
 }
