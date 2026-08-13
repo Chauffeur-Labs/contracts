@@ -274,6 +274,74 @@ impl ChauffeurSbt {
         env.storage().persistent().set(&key, &credential);
     }
 
+    // ── Trip Recording ─────────────────────────────────
+
+    /// Record a completed trip on-chain.
+    pub fn record_trip(
+        env: Env,
+        caller: Address,
+        driver: Address,
+        credential_id: u64,
+        origin: Bytes,
+        destination: Bytes,
+        distance_km: u32,
+        fare_amount: i128,
+        fare_currency: Symbol,
+        on_chain_hash: BytesN<32>,
+    ) -> u64 {
+        caller.require_auth();
+
+        // Verify caller is the driver or an authorized fleet operator
+        let admin: Address = env.storage().instance().get(&ADMIN).unwrap();
+        assert!(
+            caller == driver || caller == admin,
+            "Not authorized to record trip"
+        );
+
+        // Increment trip count
+        let mut count: u64 = env
+            .storage()
+            .instance()
+            .get(&TRIP_COUNT)
+            .unwrap_or(0);
+        count += 1;
+        env.storage().instance().set(&TRIP_COUNT, &count);
+
+        let trip = TripRecord {
+            id: count,
+            driver: driver.clone(),
+            credential_id,
+            origin,
+            destination,
+            distance_km,
+            fare_amount,
+            fare_currency,
+            completed_at: env.ledger().timestamp(),
+            on_chain_hash,
+        };
+
+        let key = Self::trip_key(&env, count);
+        env.storage().persistent().set(&key, &trip);
+
+        // Index: driver -> list of trip IDs
+        let driver_key = Self::driver_trips_key(&env, &driver);
+        let mut trip_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&driver_key)
+            .unwrap_or(vec![&env]);
+        trip_ids.push_back(count);
+        env.storage().persistent().set(&driver_key, &trip_ids);
+
+        // Extend TTLs
+        env.storage().persistent().extend_ttl(&key, 100_000, 500_000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&driver_key, 100_000, 500_000);
+
+        count
+    }
+
     // ── Internal Helpers ───────────────────────────────
 
     fn require_admin(env: &Env, addr: &Address) {
