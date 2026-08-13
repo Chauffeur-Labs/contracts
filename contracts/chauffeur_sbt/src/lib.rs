@@ -12,6 +12,16 @@ const ISSUERS: Symbol = symbol_short!("ISSUERS");
 const CREDENTIAL_COUNT: Symbol = symbol_short!("C_COUNT");
 const TRIP_COUNT: Symbol = symbol_short!("T_COUNT");
 
+// ── Event Topics ───────────────────────────────────────
+
+const EVT_MINT: Symbol = symbol_short!("EVT_MINT");
+const EVT_REVOKE: Symbol = symbol_short!("EVT_REVOK");
+const EVT_SUSPEND: Symbol = symbol_short!("EVT_SUSPN");
+const EVT_UNSUSPEND: Symbol = symbol_short!("EVT_UNSUS");
+const EVT_TRIP: Symbol = symbol_short!("EVT_TRIP");
+const EVT_ISSUER: Symbol = symbol_short!("EVT_ISSR");
+const EVT_DEACT: Symbol = symbol_short!("EVT_DEACT");
+
 // ── Data Types ─────────────────────────────────────────
 
 #[derive(Clone)]
@@ -112,13 +122,15 @@ impl ChauffeurSbt {
             .get(&ISSUERS)
             .unwrap_or(Map::new(&env));
 
-        issuers.set(issuer, info);
+        issuers.set(issuer.clone(), info);
         env.storage().persistent().set(&ISSUERS, &issuers);
 
         // Extend TTL for the issuers map
         env.storage()
             .persistent()
             .extend_ttl(&ISSUERS, 100_000, 500_000);
+
+        env.events().publish((EVT_ISSUER,), issuer);
     }
 
     /// Deactivate an issuer.
@@ -134,8 +146,10 @@ impl ChauffeurSbt {
 
         let mut info = issuers.get(issuer.clone()).expect("Issuer not found");
         info.is_active = false;
-        issuers.set(issuer, info);
+        issuers.set(issuer.clone(), info);
         env.storage().persistent().set(&ISSUERS, &issuers);
+
+        env.events().publish((EVT_DEACT,), issuer);
     }
 
     // ── Credential Issuance ────────────────────────────
@@ -196,6 +210,8 @@ impl ChauffeurSbt {
             .persistent()
             .extend_ttl(&holder_key, 100_000, 500_000);
 
+        env.events().publish((EVT_MINT, count), holder);
+
         count
     }
 
@@ -227,6 +243,8 @@ impl ChauffeurSbt {
         credential.revocation_reason = reason;
 
         env.storage().persistent().set(&key, &credential);
+
+        env.events().publish((EVT_REVOKE, credential_id), revoker);
     }
 
     /// Suspend a credential temporarily. Only admin can suspend.
@@ -247,6 +265,8 @@ impl ChauffeurSbt {
 
         credential.status = CredentialStatus::Suspended;
         env.storage().persistent().set(&key, &credential);
+
+        env.events().publish((EVT_SUSPEND, credential_id), admin);
     }
 
     /// Re-activate a suspended credential. Only admin can unsuspend.
@@ -272,6 +292,8 @@ impl ChauffeurSbt {
 
         credential.status = CredentialStatus::Active;
         env.storage().persistent().set(&key, &credential);
+
+        env.events().publish((EVT_UNSUSPEND, credential_id), admin);
     }
 
     // ── Trip Recording ─────────────────────────────────
@@ -338,6 +360,8 @@ impl ChauffeurSbt {
         env.storage()
             .persistent()
             .extend_ttl(&driver_key, 100_000, 500_000);
+
+        env.events().publish((EVT_TRIP, count), driver);
 
         count
     }

@@ -1,8 +1,10 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, Vec,
+    contract, contractimpl, contracttype, symbol_short, vec, Address, Env, Symbol, Vec,
 };
+
+const EVT_VERIFY: Symbol = symbol_short!("EVT_VER");
 
 // ── Data Types ─────────────────────────────────────────
 
@@ -80,7 +82,7 @@ impl ChauffeurVerify {
         env.storage().persistent().set(&key, &log);
 
         // Index verifier -> list of log IDs
-        let verifier_key = (symbol_short!("V_BY"), verifier);
+        let verifier_key = (symbol_short!("V_BY"), verifier.clone());
         let mut log_ids: Vec<u64> = env
             .storage()
             .persistent()
@@ -94,6 +96,8 @@ impl ChauffeurVerify {
         env.storage()
             .persistent()
             .extend_ttl(&verifier_key, 100_000, 500_000);
+
+        env.events().publish((EVT_VERIFY, log_count), verifier);
 
         log_count
     }
