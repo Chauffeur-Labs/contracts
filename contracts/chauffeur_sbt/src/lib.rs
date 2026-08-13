@@ -505,6 +505,30 @@ impl ChauffeurSbt {
         }
     }
 
+    /// Get multiple credentials by their IDs in a single call.
+    pub fn get_credentials_batch(env: Env, credential_ids: Vec<u64>) -> Vec<Credential> {
+        let mut results = Vec::new(&env);
+        for id in credential_ids.iter() {
+            let key = Self::credential_key(&env, id);
+            if let Some(cred) = env.storage().persistent().get(&key) {
+                results.push_back(cred);
+            }
+        }
+        results
+    }
+
+    /// Get multiple trip records by their IDs in a single call.
+    pub fn get_trips_batch(env: Env, trip_ids: Vec<u64>) -> Vec<TripRecord> {
+        let mut results = Vec::new(&env);
+        for id in trip_ids.iter() {
+            let key = Self::trip_key(&env, id);
+            if let Some(trip) = env.storage().persistent().get(&key) {
+                results.push_back(trip);
+            }
+        }
+        results
+    }
+
     // ── Internal Helpers ───────────────────────────────
 
     fn require_admin(env: &Env, addr: &Address) {
