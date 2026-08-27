@@ -249,6 +249,12 @@ impl ChauffeurSbt {
             "Not authorized to revoke"
         );
 
+        // Reject double-revocation so original reason/timestamp are preserved
+        assert!(
+            !matches!(credential.status, CredentialStatus::Revoked),
+            "Credential is already revoked"
+        );
+
         credential.status = CredentialStatus::Revoked;
         credential.revoked_at = env.ledger().timestamp();
         credential.revocation_reason = reason;
@@ -647,6 +653,28 @@ mod tests {
 
         let cred = client.get_credential(&cred_id);
         assert!(matches!(cred.status, CredentialStatus::Revoked));
+    }
+
+    #[test]
+    #[should_panic(expected = "Credential is already revoked")]
+    fn test_revoke_already_revoked_credential() {
+        let (env, client, _, issuer, driver) = setup();
+
+        let metadata_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let cred_id = client.mint_credential(
+            &issuer,
+            &driver,
+            &CredentialType::ValetAttendant,
+            &0,
+            &metadata_hash,
+        );
+
+        let reason = Bytes::from_slice(&env, b"License expired");
+        client.revoke_credential(&issuer, &cred_id, &reason);
+
+        // Second revoke must fail and leave original revocation intact
+        let other_reason = Bytes::from_slice(&env, b"Different reason");
+        client.revoke_credential(&issuer, &cred_id, &other_reason);
     }
 
     #[test]
